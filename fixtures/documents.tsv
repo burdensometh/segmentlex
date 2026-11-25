@@ -1,0 +1,6 @@
+doc-a	title	Rust search engine
+doc-a	body	an immutable segment stores term positions
+doc-b	title	Phrase queries
+doc-b	body	term positions preserve exact phrase queries
+doc-c	title	Segment merge
+doc-c	body	merge keeps phrase score and highlight stable

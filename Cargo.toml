@@ -1,0 +1,18 @@
+[package]
+name = "segmentlex"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Persistent segmented full-text index with positional phrase search"
+license = "MIT"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "segmentlex"
+path = "src/bin/segmentlex.rs"
+
+[profile.release]
+overflow-checks = true
+
