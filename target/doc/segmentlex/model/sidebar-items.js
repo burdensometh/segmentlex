@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"struct":["Document","Field","FieldStats","Highlight","SearchHit","StoredDocument","TextRange","Token"],"type":["DocOrdinal","Generation"]};

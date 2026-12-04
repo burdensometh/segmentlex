@@ -60,6 +60,15 @@ pub fn read_current(root: &Path) -> io::Result<Manifest> {
     decode(&body)
 }
 
+/// Reads the immutable manifest published for an exact generation. Cursor
+/// reads pin arbitrary (including superseded) generations, so they address the
+/// versioned file directly rather than the CURRENT pointer.
+pub fn read_versioned(root: &Path, generation: Generation) -> io::Result<Manifest> {
+    let name = format!("manifest-{generation:020}.txt");
+    let body = fs::read_to_string(root.join("manifests").join(&name))?;
+    decode(&body)
+}
+
 fn encode(m: &Manifest) -> String {
     let mut out = format!(
         "segmentlex-manifest-v1\ngeneration\t{}\nnext_segment_id\t{}\n",

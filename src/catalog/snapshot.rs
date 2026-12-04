@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, RwLock};
 
-use super::{Manifest, State, release_lease};
+use super::{Catalog, Manifest, State, release_lease};
+use crate::cursor::{CursorConfig, CursorError, SearchCursor};
 use crate::model::SearchHit;
 use crate::model::{Generation, StoredDocument};
 use crate::postings::{Segment, SegmentId};
@@ -61,6 +62,36 @@ impl Snapshot {
     }
     pub fn manifest(&self) -> &Manifest {
         &self.manifest
+    }
+
+    /// Opens a resumable batched cursor pinned to this snapshot's fixed
+    /// generation. The cursor's signed token and durable lease carry the same
+    /// guarantees as [`Catalog::create_search_cursor`]; paging never observes
+    /// later catalog publishes.
+    pub fn search_cursor(
+        &self,
+        expr: &Expr,
+        options: &SearchOptions,
+        config: CursorConfig,
+    ) -> Result<SearchCursor, CursorError> {
+        let catalog = Catalog::from_inner(self.owner.clone());
+        catalog.create_search_cursor_at(self.generation, expr, options, config)
+    }
+
+    /// Convenience cursor factory whose batch size is [`SearchOptions::limit`]
+    /// (defaulting to the library default when `limit == 0`).
+    pub fn cursor(
+        &self,
+        expr: &Expr,
+        options: &SearchOptions,
+    ) -> Result<SearchCursor, CursorError> {
+        let page_size = if options.limit == 0 {
+            crate::cursor::DEFAULT_PAGE_SIZE
+        } else {
+            options.limit
+        };
+        let config = CursorConfig::new(page_size, crate::cursor::DEFAULT_TTL)?;
+        self.search_cursor(expr, options, config)
     }
 }
 

@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"fn":["compare_query","verify_snapshot"],"struct":["VerificationIssue","VerificationReport"]};

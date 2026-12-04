@@ -97,6 +97,18 @@ struct ScorePart {
 type LocalDoc = u32;
 
 pub fn execute(snapshot: &Snapshot, expr: &Expr, options: &SearchOptions) -> Vec<SearchHit> {
+    execute_all(snapshot, expr, options)
+        .into_iter()
+        .skip(options.offset)
+        .take(options.limit)
+        .collect()
+}
+
+/// Executes the query and returns the complete result stream in the contract
+/// order (BM25 score descending, stable key ascending) without offset/limit
+/// truncation. Resumable cursors use this so a page boundary can be expressed
+/// against the exact total order and tie groups are sliced atomically.
+pub fn execute_all(snapshot: &Snapshot, expr: &Expr, options: &SearchOptions) -> Vec<SearchHit> {
     let stats = CorpusStats::from_snapshot(snapshot);
     let analyzer = Analyzer::v2();
     let mut hits = Vec::new();
@@ -132,10 +144,7 @@ pub fn execute(snapshot: &Snapshot, expr: &Expr, options: &SearchOptions) -> Vec
         }
     }
     hits.sort_by(|a, b| b.score.total_cmp(&a.score).then_with(|| a.key.cmp(&b.key)));
-    hits.into_iter()
-        .skip(options.offset)
-        .take(options.limit)
-        .collect()
+    hits
 }
 
 fn evaluate_segment(

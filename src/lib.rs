@@ -4,6 +4,7 @@
 
 pub mod analysis;
 pub mod catalog;
+pub mod cursor;
 pub mod ingest;
 pub mod merge;
 pub mod model;
@@ -13,6 +14,7 @@ pub mod scoring;
 pub mod verify;
 
 pub use catalog::{Catalog, CatalogError, FaultPoint, Snapshot};
+pub use cursor::{Cursor, CursorConfig, CursorError, CursorPage, CursorResult, SearchCursor};
 pub use ingest::{DocumentBatch, IndexWriter};
 pub use model::{Document, Field, Generation, SearchHit};
 pub use query::{Expr, QueryParser, SearchOptions};

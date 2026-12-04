@@ -1,0 +1,2 @@
+createSrcSidebar('[["segmentlex",["",[["analysis",[],["mod.rs"]],["catalog",[],["manifest.rs","mod.rs","snapshot.rs"]],["cursor",[],["canonical.rs","crypto.rs","error.rs","mod.rs","service.rs","store.rs","token.rs"]],["ingest",[],["mod.rs"]],["merge",[],["mod.rs"]],["postings",[],["codec.rs","cursor.rs","dictionary.rs","mod.rs","segment.rs"]],["query",[],["mod.rs","parser.rs","reference.rs"]],["scoring",[],["mod.rs"]]],["lib.rs","model.rs","verify.rs"]]]]');
+//{"start":19,"fragment_lengths":[439]}

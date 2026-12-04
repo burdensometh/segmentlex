@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"struct":["Posting","PostingKey","Segment"],"type":["SegmentId"]};

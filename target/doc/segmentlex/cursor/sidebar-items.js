@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["DEFAULT_PAGE_SIZE","DEFAULT_TTL","TOKEN_SCHEME"],"enum":["CursorError","SortKind"],"fn":["b64url_decode","b64url_encode","hmac_sha256","sha256","sha256_hex"],"struct":["BoundContract","Boundary","CursorConfig","CursorPage","CursorPayload","CursorRecord","SearchCursor","SortContract"],"type":["Cursor","CursorResult","Page"]};

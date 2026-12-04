@@ -49,7 +49,7 @@ impl From<io::Error> for CatalogError {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct Catalog {
     inner: Arc<RwLock<State>>,
 }
@@ -104,6 +104,12 @@ impl Catalog {
         self.inner.read().unwrap().manifest.generation
     }
 
+    /// Wraps a shared catalog state handle (used by [`Snapshot`] to open a
+    /// cursor pinned to its own generation without duplicating state).
+    pub(crate) fn from_inner(inner: Arc<RwLock<State>>) -> Self {
+        Self { inner }
+    }
+
     pub fn snapshot(&self) -> Snapshot {
         let mut state = self.inner.write().unwrap();
         let generation = state.manifest.generation;
@@ -114,6 +120,48 @@ impl Catalog {
             state.manifest.clone(),
             state.segments.clone(),
         )
+    }
+
+    /// Opens a snapshot fixed at an arbitrary published generation.
+    ///
+    /// The current generation is served from the in-memory state; older
+    /// generations are reconstructed from their immutable versioned manifest
+    /// and the segment files it names. This is the recovery path used by
+    /// resumable cursors after a restart or after the catalog has advanced.
+    /// A missing/corrupt manifest or segment file is returned as an error so
+    /// callers can reject the cursor instead of silently reading a new view.
+    pub fn snapshot_at(&self, generation: Generation) -> Result<Snapshot, CatalogError> {
+        if self.generation() == generation {
+            return Ok(self.snapshot());
+        }
+        let root = self.root();
+        let manifest = manifest::read_versioned(&root, generation)?;
+        if manifest.generation != generation {
+            return Err(CatalogError::Invalid(format!(
+                "versioned manifest {} declares generation {}",
+                generation, manifest.generation
+            )));
+        }
+        let mut segments = BTreeMap::new();
+        for meta in &manifest.segments {
+            let path = root.join("segments").join(&meta.file);
+            let segment = read_segment(&path)?;
+            if segment.id != meta.id || segment.docs.len() as u32 != meta.docs {
+                return Err(CatalogError::Invalid(format!(
+                    "segment {} metadata differs from file",
+                    meta.id
+                )));
+            }
+            segments.insert(meta.id, Arc::new(segment));
+        }
+        let mut state = self.inner.write().unwrap();
+        *state.leases.entry(generation).or_default() += 1;
+        Ok(Snapshot::new(
+            self.inner.clone(),
+            generation,
+            manifest,
+            segments,
+        ))
     }
 
     pub fn add_documents(&self, docs: Vec<Document>) -> Result<Generation, CatalogError> {
@@ -257,22 +305,37 @@ impl Catalog {
     }
 
     pub fn collect_garbage(&self) -> Result<Vec<PathBuf>, CatalogError> {
+        // Expire/prune cursor records first; their generations then stop
+        // protecting old segment files. This is durable across restarts.
+        let cursor_leases =
+            crate::cursor::store::active_leases(&self.root(), crate::cursor::now_ms())?;
         let state = self.inner.read().unwrap();
-        let active: BTreeSet<_> = state
+        let mut protected: BTreeSet<String> = state
             .manifest
             .segments
             .iter()
-            .map(|m| m.file.as_str())
+            .map(|m| m.file.clone())
             .collect();
-        let protected = !state.leases.is_empty();
-        if protected {
-            return Ok(Vec::new());
+        // If a pinned generation's manifest cannot be read, we cannot name its
+        // files: be conservative and protect every segment file rather than
+        // violate a valid cursor's pin.
+        let mut protect_all = false;
+        for generation in state.leases.keys() {
+            protect_generation_files(&state.root, *generation, &mut protected, &mut protect_all);
+        }
+        for lease in &cursor_leases {
+            protect_generation_files(
+                &state.root,
+                lease.generation,
+                &mut protected,
+                &mut protect_all,
+            );
         }
         let mut removed = Vec::new();
         for entry in fs::read_dir(state.root.join("segments"))? {
             let path = entry?.path();
             let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
-            if name.ends_with(".slx") && !active.contains(name) {
+            if name.ends_with(".slx") && (protect_all || !protected.contains(name)) {
                 fs::remove_file(&path)?;
                 removed.push(path);
             }
@@ -297,6 +360,27 @@ fn live_keys(
         .filter(|doc| !manifest.deleted.contains(&doc.key))
         .map(|doc| doc.key.clone())
         .collect()
+}
+
+/// Adds every segment file named by a generation's immutable manifest to the
+/// GC protection set. An unreadable manifest flips `protect_all` so a valid
+/// cursor/lease can never have its files swept through a naming gap.
+fn protect_generation_files(
+    root: &Path,
+    generation: Generation,
+    protected: &mut BTreeSet<String>,
+    protect_all: &mut bool,
+) {
+    match manifest::read_versioned(root, generation) {
+        Ok(manifest) => {
+            for meta in &manifest.segments {
+                protected.insert(meta.file.clone());
+            }
+        }
+        Err(_) => {
+            *protect_all = true;
+        }
+    }
 }
 
 fn sync_directory(path: &Path) -> io::Result<()> {

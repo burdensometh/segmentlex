@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"enum":["CatalogError","FaultPoint"],"struct":["Catalog","Manifest","SegmentMeta","Snapshot"]};

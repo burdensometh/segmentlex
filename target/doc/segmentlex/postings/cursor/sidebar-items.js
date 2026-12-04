@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"fn":["intersect","union"],"struct":["CursorStats","DocCursor"]};
