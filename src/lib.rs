@@ -12,7 +12,13 @@ pub mod query;
 pub mod scoring;
 pub mod verify;
 
-pub use catalog::{Catalog, CatalogError, FaultPoint, Snapshot};
-pub use ingest::{DocumentBatch, IndexWriter};
+pub use catalog::{Catalog, CatalogError, FaultPoint, Snapshot, TermStat};
+pub use ingest::{DocumentBatch, IndexWriter, UpsertBatch};
 pub use model::{Document, Field, Generation, SearchHit};
 pub use query::{Expr, QueryParser, SearchOptions};
+
+/// Convenience re-export of the stable-key mixed-batch commit entry points.
+pub mod update {
+    pub use crate::catalog::Catalog;
+    pub use crate::ingest::{DocumentBatch, IndexWriter, UpsertBatch};
+}

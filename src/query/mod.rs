@@ -106,7 +106,7 @@ pub fn execute(snapshot: &Snapshot, expr: &Expr, options: &SearchOptions) -> Vec
             let Some(doc) = segment.document(ordinal) else {
                 continue;
             };
-            if !snapshot.is_live(&doc.key) {
+            if !snapshot.occurrence_visible(segment.id, &doc.key) {
                 continue;
             }
             let score = evidence
@@ -150,7 +150,7 @@ fn evaluate_segment(
             .docs
             .iter()
             .enumerate()
-            .filter(|(_, d)| snapshot.is_live(&d.key))
+            .filter(|(_, d)| snapshot.occurrence_visible(segment.id, &d.key))
             .map(|(i, _)| (i as u32, MatchEvidence::default()))
             .collect(),
         Expr::Term {
@@ -216,7 +216,10 @@ fn evaluate_segment(
                 .docs
                 .iter()
                 .enumerate()
-                .filter(|(i, d)| snapshot.is_live(&d.key) && !excluded.contains_key(&(*i as u32)))
+                .filter(|(i, d)| {
+                    snapshot.occurrence_visible(segment.id, &d.key)
+                        && !excluded.contains_key(&(*i as u32))
+                })
                 .map(|(i, _)| (i as u32, MatchEvidence::default()))
                 .collect()
         }
@@ -255,7 +258,7 @@ fn term_matches(
             let Some(doc) = segment.document(posting.doc) else {
                 continue;
             };
-            if !snapshot.is_live(&doc.key) {
+            if !snapshot.occurrence_visible(segment.id, &doc.key) {
                 continue;
             }
             let evidence = result
@@ -318,7 +321,7 @@ fn phrase_matches(
             let Some(doc) = segment.document(doc_id) else {
                 continue;
             };
-            if !snapshot.is_live(&doc.key) {
+            if !snapshot.occurrence_visible(segment.id, &doc.key) {
                 continue;
             }
             let Some(postings) = lists
@@ -396,7 +399,7 @@ fn global_df(snapshot: &Snapshot, field: Option<&str>, term: &str) -> usize {
             if field.map(|f| f == key.field.as_str()).unwrap_or(true) {
                 for posting in postings {
                     if let Some(doc) = segment.document(posting.doc) {
-                        if snapshot.is_live(&doc.key) {
+                        if snapshot.occurrence_visible(segment.id, &doc.key) {
                             keys.insert(doc.key.clone());
                         }
                     }

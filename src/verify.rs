@@ -47,11 +47,13 @@ pub fn verify_snapshot(snapshot: &Snapshot) -> VerificationReport {
         report.segments += 1;
         verify_segment(segment, &mut report);
         for doc in &segment.docs {
-            if snapshot.is_live(&doc.key) && !live_keys.insert(doc.key.clone()) {
+            if snapshot.occurrence_visible(segment.id, &doc.key)
+                && !live_keys.insert(doc.key.clone())
+            {
                 report.issues.push(VerificationIssue {
                     segment: Some(segment.id),
                     document: Some(doc.key.clone()),
-                    message: "live document key appears in multiple active segments".into(),
+                    message: "live document key appears in multiple visible occurrences".into(),
                 })
             }
         }

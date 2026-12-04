@@ -67,7 +67,7 @@ impl Merger {
         let mut docs = Vec::new();
         for segment in snapshot.segments().filter(|s| plan.inputs.contains(&s.id)) {
             for doc in &segment.docs {
-                if snapshot.is_live(&doc.key) {
+                if snapshot.occurrence_visible(segment.id, &doc.key) {
                     docs.push(Document::new(
                         doc.key.clone(),
                         doc.fields

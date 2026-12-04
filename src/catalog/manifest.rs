@@ -14,12 +14,23 @@ pub struct SegmentMeta {
     pub format_version: u16,
 }
 
+/// Identifies one stored document occurrence: the copy of `key` inside the
+/// segment with `SegmentId`. A stable key may have several immutable
+/// occurrences after replacements; the manifest marks every occurrence that is
+/// no longer the published complete version with a `superseded` entry.
+pub type SupersededOccurrence = (SegmentId, String);
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Manifest {
     pub generation: Generation,
     pub next_segment_id: SegmentId,
     pub segments: Vec<SegmentMeta>,
+    /// Keys removed by explicit deletes. Key-level tombstones hide every
+    /// occurrence of the key.
     pub deleted: BTreeSet<String>,
+    /// Old occurrences of a stable key that were replaced by a newer complete
+    /// version in a later segment. Each entry is `(segment_id, key)`.
+    pub superseded: BTreeSet<SupersededOccurrence>,
 }
 
 impl Manifest {
@@ -29,6 +40,7 @@ impl Manifest {
             next_segment_id: 1,
             segments: Vec::new(),
             deleted: BTreeSet::new(),
+            superseded: BTreeSet::new(),
         }
     }
 }
@@ -77,18 +89,27 @@ fn encode(m: &Manifest) -> String {
     for key in &m.deleted {
         out.push_str(&format!("deleted\t{}\n", hex(key.as_bytes())));
     }
+    for (segment, key) in &m.superseded {
+        out.push_str(&format!(
+            "superseded\t{}\t{}\n",
+            segment,
+            hex(key.as_bytes())
+        ));
+    }
     out
 }
 
 fn decode(body: &str) -> io::Result<Manifest> {
     let mut lines = body.lines();
-    if lines.next() != Some("segmentlex-manifest-v1") {
-        return Err(invalid("unknown manifest header"));
+    match lines.next() {
+        Some("segmentlex-manifest-v1") | Some("segmentlex-manifest-v2") => {}
+        _ => return Err(invalid("unknown manifest header")),
     }
     let generation = parse_pair(lines.next(), "generation")?;
     let next_segment_id = parse_pair(lines.next(), "next_segment_id")?;
     let mut segments = Vec::new();
     let mut deleted = BTreeSet::new();
+    let mut superseded = BTreeSet::new();
     let mut ids = BTreeSet::new();
     for line in lines {
         let parts: Vec<_> = line.split('\t').collect();
@@ -112,6 +133,12 @@ fn decode(body: &str) -> io::Result<Manifest> {
                         .map_err(|_| invalid("document key is not UTF-8"))?,
                 );
             }
+            ["superseded", segment, key] => {
+                let segment = parse(segment)?;
+                let key = String::from_utf8(unhex(key)?)
+                    .map_err(|_| invalid("superseded document key is not UTF-8"))?;
+                superseded.insert((segment, key));
+            }
             _ => return Err(invalid("malformed manifest line")),
         }
     }
@@ -120,6 +147,7 @@ fn decode(body: &str) -> io::Result<Manifest> {
         next_segment_id,
         segments,
         deleted,
+        superseded,
     })
 }
 
@@ -141,6 +169,56 @@ fn write_sync(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut f = File::create(path)?;
     f.write_all(bytes)?;
     f.sync_all()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn manifest_round_trips_superseded_occurrences_and_unicode_keys() {
+        let mut manifest = Manifest::empty();
+        manifest.generation = 7;
+        manifest.next_segment_id = 9;
+        manifest.segments.push(SegmentMeta {
+            id: 1,
+            file: "seg-00000000000000000001.slx".into(),
+            docs: 2,
+            format_version: 2,
+        });
+        manifest.deleted.insert("gone".into());
+        manifest.superseded.insert((1, "café-键".to_owned()));
+        manifest.superseded.insert((3, "a".to_owned()));
+
+        let decoded = decode(&encode(&manifest)).unwrap();
+        assert_eq!(decoded, manifest);
+        assert!(decoded.superseded.contains(&(1, "café-键".to_owned())));
+    }
+
+    #[test]
+    fn baseline_manifest_without_superseded_lines_still_decodes() {
+        let body = "segmentlex-manifest-v1\n\
+                    generation\t2\n\
+                    next_segment_id\t3\n\
+                    segment\t1\t4\t2\t7365672d303030312e736c78\n\
+                    deleted\t62\n";
+        let manifest = decode(body).unwrap();
+        assert_eq!(manifest.generation, 2);
+        assert_eq!(manifest.next_segment_id, 3);
+        assert_eq!(manifest.segments.len(), 1);
+        assert_eq!(manifest.segments[0].id, 1);
+        assert_eq!(manifest.segments[0].file, "seg-0001.slx");
+        assert!(manifest.deleted.contains("b"));
+        assert!(manifest.superseded.is_empty());
+    }
+
+    #[test]
+    fn unknown_manifest_lines_are_rejected() {
+        assert!(
+            decode("segmentlex-manifest-v1\ngeneration\t0\nnext_segment_id\t1\nfrobnicate\n")
+                .is_err()
+        );
+    }
 }
 fn hex(value: &[u8]) -> String {
     const H: &[u8] = b"0123456789abcdef";

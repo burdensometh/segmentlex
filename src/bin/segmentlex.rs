@@ -1,5 +1,7 @@
+use std::collections::BTreeMap;
 use std::env;
-use std::path::PathBuf;
+use std::fs;
+use std::path::{Path, PathBuf};
 
 use segmentlex::merge::Merger;
 use segmentlex::{
@@ -35,6 +37,36 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             Ok(())
         }
+        "upsert" => {
+            let root = args.next().ok_or("upsert requires INDEX")?;
+            let tsv = args
+                .next()
+                .ok_or("upsert requires TSV file (key\\tfield\\ttext)")?;
+            let documents = read_tsv_documents(Path::new(&tsv))?;
+            let catalog = Catalog::open(root)?;
+            let batch = DocumentBatch::from_documents(documents);
+            let generation = IndexWriter::new(catalog).upsert(batch)?;
+            println!("upserted\tgeneration={generation}");
+            Ok(())
+        }
+        "stats" => {
+            let root = args.next().ok_or("stats requires INDEX")?;
+            let catalog = Catalog::open(root)?;
+            let snapshot = catalog.snapshot();
+            println!(
+                "generation={}\tsegments={}\tlive_documents={}",
+                snapshot.generation(),
+                snapshot.segment_count(),
+                snapshot.live_documents().count()
+            );
+            for ((field, term), stat) in snapshot.term_stats() {
+                println!(
+                    "term\t{field}\t{term}\ttf={}\tdf={}",
+                    stat.total_frequency, stat.document_frequency
+                );
+            }
+            Ok(())
+        }
         "merge" => {
             let root = args.next().ok_or("merge requires INDEX")?;
             let catalog = Catalog::open(root)?;
@@ -46,10 +78,62 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             Ok(())
         }
         _ => {
-            println!("usage: segmentlex demo [INDEX] | query INDEX QUERY | merge INDEX");
+            println!(
+                "usage: segmentlex demo [INDEX] | query INDEX QUERY | upsert INDEX TSV | stats INDEX | merge INDEX"
+            );
             Ok(())
         }
     }
+}
+
+/// Reads `key\tfield\ttext` rows (one document may span several rows with the
+/// same key). Keys are grouped in first-seen order; a file may mix keys that
+/// are new and keys that already exist, which becomes one atomic upsert batch.
+fn read_tsv_documents(path: &Path) -> Result<Vec<Document>, Box<dyn std::error::Error>> {
+    let body = fs::read_to_string(path)?;
+    let mut order: Vec<String> = Vec::new();
+    let mut fields: BTreeMap<String, Vec<Field>> = BTreeMap::new();
+    for (line_index, line) in body.lines().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let parts: Vec<&str> = line.splitn(3, '\t').collect();
+        if parts.len() != 3 {
+            return Err(format!(
+                "{}:{}: expected key<TAB>field<TAB>text",
+                path.display(),
+                line_index + 1
+            )
+            .into());
+        }
+        let (key, field_name, text) = (parts[0], parts[1], parts[2]);
+        if key.trim().is_empty() || field_name.trim().is_empty() {
+            return Err(format!(
+                "{}:{}: empty key or field name",
+                path.display(),
+                line_index + 1
+            )
+            .into());
+        }
+        if !fields.contains_key(key) {
+            order.push(key.to_owned());
+            fields.insert(key.to_owned(), Vec::new());
+        }
+        fields
+            .get_mut(key)
+            .expect("key inserted above")
+            .push(Field::new(field_name, text));
+    }
+    if order.is_empty() {
+        return Err("TSV contains no document rows".into());
+    }
+    Ok(order
+        .into_iter()
+        .map(|key| {
+            let fields = fields.remove(&key).unwrap_or_default();
+            Document::new(key, fields)
+        })
+        .collect())
 }
 
 fn demo(root: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
