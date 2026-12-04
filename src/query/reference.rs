@@ -3,17 +3,28 @@
 use std::collections::BTreeSet;
 
 use super::Expr;
-use crate::analysis::Analyzer;
+use crate::analysis::synonym::SynonymRegistry;
+use crate::analysis::{Analyzer, apply_synonyms};
 use crate::catalog::Snapshot;
 use crate::model::{StoredDocument, Token};
 
-pub fn matching_keys(snapshot: &Snapshot, expr: &Expr) -> BTreeSet<String> {
+/// Reference matching over a snapshot whose segments may carry different
+/// synonym graph versions. Every document is evaluated with the rewrite
+/// belonging to the segment that stores it.
+pub fn matching_keys(
+    snapshot: &Snapshot,
+    expr: &Expr,
+    registry: &SynonymRegistry,
+) -> BTreeSet<String> {
     let analyzer = Analyzer::v2();
-    snapshot
-        .live_documents()
-        .filter(|(_, _, doc)| matches_document(doc, expr, &analyzer))
-        .map(|(_, _, doc)| doc.key.clone())
-        .collect()
+    let mut keys = BTreeSet::new();
+    for (segment, _, doc) in snapshot.live_documents() {
+        let rewritten = apply_synonyms(expr, registry.graph(segment.synonym_version));
+        if matches_document(doc, &rewritten, &analyzer) {
+            keys.insert(doc.key.clone());
+        }
+    }
+    keys
 }
 
 pub fn matches_document(doc: &StoredDocument, expr: &Expr, analyzer: &Analyzer) -> bool {

@@ -85,8 +85,10 @@ impl Merger {
             ));
         }
         let output_id = snapshot.manifest().next_segment_id;
+        let synonym_version = self.catalog.current_synonym_version();
         let new_segment =
-            Segment::build(output_id, docs, &Analyzer::v2()).map_err(CatalogError::Invalid)?;
+            Segment::build_with_synonyms(output_id, docs, &Analyzer::v2(), synonym_version)
+                .map_err(CatalogError::Invalid)?;
         drop(snapshot);
         let new_generation =
             self.catalog

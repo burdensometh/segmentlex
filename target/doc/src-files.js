@@ -1,0 +1,2 @@
+createSrcSidebar('[["segmentlex",["",[["analysis",[],["mod.rs","synonym.rs"]],["catalog",[],["manifest.rs","mod.rs","snapshot.rs"]],["ingest",[],["mod.rs"]],["merge",[],["mod.rs"]],["postings",[],["codec.rs","cursor.rs","dictionary.rs","mod.rs","segment.rs"]],["query",[],["mod.rs","parser.rs","reference.rs"]],["scoring",[],["mod.rs"]]],["lib.rs","model.rs","verify.rs"]]]]');
+//{"start":19,"fragment_lengths":[354]}

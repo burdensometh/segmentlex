@@ -6,7 +6,6 @@ use std::fmt;
 use crate::catalog::Snapshot;
 use crate::postings::Segment;
 use crate::query::{Expr, SearchOptions, reference};
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct VerificationIssue {
     pub segment: Option<u64>,
@@ -59,19 +58,23 @@ pub fn verify_snapshot(snapshot: &Snapshot) -> VerificationReport {
     report
 }
 
-pub fn compare_query(snapshot: &Snapshot, expr: &Expr) -> Result<(), String> {
+pub fn compare_query(
+    snapshot: &Snapshot,
+    expr: &Expr,
+    options: &SearchOptions,
+) -> Result<(), String> {
     let indexed = snapshot
         .search(
             expr,
             &SearchOptions {
                 limit: usize::MAX,
-                ..SearchOptions::default()
+                ..options.clone()
             },
         )
         .into_iter()
         .map(|h| h.key)
         .collect::<BTreeSet<_>>();
-    let expected = reference::matching_keys(snapshot, expr);
+    let expected = reference::matching_keys(snapshot, expr, &options.synonyms);
     if indexed == expected {
         Ok(())
     } else {

@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["MAX_PHRASE_PATHS"],"struct":["SynonymError","SynonymGraph","SynonymGraphBuilder","SynonymRegistry","SynonymRule"]};

@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
 use crate::analysis::Analyzer;
+use crate::analysis::synonym::{SynonymError, SynonymRegistry};
 use crate::model::{Document, Generation};
 use crate::postings::codec::{read_segment, write_segment};
 use crate::postings::{Segment, SegmentId};
@@ -28,6 +29,7 @@ pub enum CatalogError {
     Io(io::Error),
     Invalid(String),
     Conflict(String),
+    Synonym(String),
     Injected(FaultPoint),
 }
 
@@ -37,6 +39,7 @@ impl fmt::Display for CatalogError {
             Self::Io(e) => write!(f, "I/O error: {e}"),
             Self::Invalid(e) => write!(f, "invalid index: {e}"),
             Self::Conflict(e) => write!(f, "write conflict: {e}"),
+            Self::Synonym(e) => write!(f, "synonym configuration error: {e}"),
             Self::Injected(point) => write!(f, "injected failure at {point:?}"),
         }
     }
@@ -46,6 +49,11 @@ impl std::error::Error for CatalogError {}
 impl From<io::Error> for CatalogError {
     fn from(value: io::Error) -> Self {
         Self::Io(value)
+    }
+}
+impl From<SynonymError> for CatalogError {
+    fn from(value: SynonymError) -> Self {
+        Self::Synonym(value.0)
     }
 }
 
@@ -60,6 +68,8 @@ pub(super) struct State {
     manifest: Manifest,
     segments: BTreeMap<SegmentId, Arc<Segment>>,
     leases: BTreeMap<Generation, usize>,
+    synonyms: SynonymRegistry,
+    current_synonym_version: u16,
 }
 
 impl Catalog {
@@ -93,6 +103,8 @@ impl Catalog {
                 manifest,
                 segments,
                 leases: BTreeMap::new(),
+                synonyms: SynonymRegistry::new(),
+                current_synonym_version: 0,
             })),
         })
     }
@@ -102,6 +114,42 @@ impl Catalog {
     }
     pub fn generation(&self) -> Generation {
         self.inner.read().unwrap().manifest.generation
+    }
+
+    /// Registers a synonym graph. Existing segments are untouched: their
+    /// stored version keeps selecting the rules that were active when they
+    /// were written. New segments only use the graph after
+    /// [`Catalog::set_synonym_version`] selects it.
+    pub fn register_synonyms(
+        &self,
+        graph: crate::analysis::synonym::SynonymGraph,
+    ) -> Result<(), CatalogError> {
+        let mut state = self.inner.write().unwrap();
+        state.synonyms.register(graph)?;
+        Ok(())
+    }
+
+    /// Selects the synonym graph version stamped onto subsequently written
+    /// segments. Version 0 restores literal analysis.
+    pub fn set_synonym_version(&self, version: u16) -> Result<(), CatalogError> {
+        let mut state = self.inner.write().unwrap();
+        if !state.synonyms.contains(version) {
+            return Err(CatalogError::Synonym(format!(
+                "synonym graph version {version} is not registered"
+            )));
+        }
+        state.current_synonym_version = version;
+        Ok(())
+    }
+
+    pub fn current_synonym_version(&self) -> u16 {
+        self.inner.read().unwrap().current_synonym_version
+    }
+
+    /// Returns the registry so query sessions can resolve the version
+    /// stored on every segment.
+    pub fn synonym_registry(&self) -> SynonymRegistry {
+        self.inner.read().unwrap().synonyms.clone()
     }
 
     pub fn snapshot(&self) -> Snapshot {
@@ -125,7 +173,7 @@ impl Catalog {
         docs: Vec<Document>,
         fault: FaultPoint,
     ) -> Result<Generation, CatalogError> {
-        let (base, id, root, known_keys) = {
+        let (base, id, root, known_keys, synonym_version) = {
             let state = self.inner.read().unwrap();
             let known = live_keys(&state.manifest, &state.segments);
             (
@@ -133,6 +181,7 @@ impl Catalog {
                 state.manifest.next_segment_id,
                 state.root.clone(),
                 known,
+                state.current_synonym_version,
             )
         };
         if docs.is_empty() {
@@ -153,7 +202,8 @@ impl Catalog {
                 )));
             }
         }
-        let segment = Segment::build(id, docs, &Analyzer::v2()).map_err(CatalogError::Invalid)?;
+        let segment = Segment::build_with_synonyms(id, docs, &Analyzer::v2(), synonym_version)
+            .map_err(CatalogError::Invalid)?;
         let file = format!("seg-{id:020}.slx");
         write_segment(&root.join("segments").join(&file), &segment)?;
         sync_directory(&root.join("segments"))?;

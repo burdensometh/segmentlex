@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"enum":["DictionaryError"],"struct":["Dictionary","DictionaryEntry","DictionaryPage"]};

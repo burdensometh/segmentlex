@@ -29,6 +29,9 @@ pub struct Segment {
     pub id: SegmentId,
     pub format_version: u16,
     pub analyzer_version: u16,
+    /// Synonym graph version active when the segment was written. Zero
+    /// means the segment predates synonym support and is queried literally.
+    pub synonym_version: u16,
     pub docs: Vec<StoredDocument>,
     pub postings: BTreeMap<PostingKey, Vec<Posting>>,
     pub terms: BTreeSet<(String, String)>,
@@ -39,6 +42,15 @@ impl Segment {
         id: SegmentId,
         documents: Vec<Document>,
         analyzer: &Analyzer,
+    ) -> Result<Self, String> {
+        Self::build_with_synonyms(id, documents, analyzer, 0)
+    }
+
+    pub fn build_with_synonyms(
+        id: SegmentId,
+        documents: Vec<Document>,
+        analyzer: &Analyzer,
+        synonym_version: u16,
     ) -> Result<Self, String> {
         if documents.is_empty() {
             return Err("cannot build an empty segment".into());
@@ -104,10 +116,14 @@ impl Segment {
             .keys()
             .map(|k| (k.field.clone(), k.term.clone()))
             .collect();
+        // Synonym-stamped segments use the v3 codec layout; literal
+        // segments stay on the frozen v2 layout.
+        let format_version = if synonym_version == 0 { 2 } else { 3 };
         Ok(Self {
             id,
-            format_version: 2,
+            format_version,
             analyzer_version: analyzer.version(),
+            synonym_version,
             docs,
             postings,
             terms,

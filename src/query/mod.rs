@@ -3,7 +3,8 @@ pub mod reference;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use crate::analysis::Analyzer;
+use crate::analysis::synonym::SynonymRegistry;
+use crate::analysis::{Analyzer, apply_synonyms};
 use crate::catalog::Snapshot;
 use crate::model::{Highlight, SearchHit, StoredDocument, TextRange};
 use crate::postings::{Posting, Segment};
@@ -64,6 +65,9 @@ pub struct SearchOptions {
     pub prefix_limit: usize,
     pub highlight_context: usize,
     pub bm25: Bm25,
+    /// Resolves each segment's write-time synonym graph version. An empty
+    /// registry keeps every segment on literal analysis.
+    pub synonyms: SynonymRegistry,
 }
 
 impl Default for SearchOptions {
@@ -74,6 +78,7 @@ impl Default for SearchOptions {
             prefix_limit: 128,
             highlight_context: 24,
             bm25: Bm25::default(),
+            synonyms: SynonymRegistry::new(),
         }
     }
 }
@@ -99,9 +104,15 @@ type LocalDoc = u32;
 pub fn execute(snapshot: &Snapshot, expr: &Expr, options: &SearchOptions) -> Vec<SearchHit> {
     let stats = CorpusStats::from_snapshot(snapshot);
     let analyzer = Analyzer::v2();
-    let mut hits = Vec::new();
+    // One accumulator per live document key across all segments: a document
+    // merged or rewritten into a new segment must never be returned twice.
+    let mut per_doc: BTreeMap<String, MatchEvidence> = BTreeMap::new();
+    let mut stored: BTreeMap<String, &StoredDocument> = BTreeMap::new();
     for segment in snapshot.segments() {
-        let matches = evaluate_segment(snapshot, segment, expr, options, &analyzer);
+        // Each segment is queried with the synonym graph version it was
+        // written with; legacy segments (version 0) get no rewrite.
+        let segment_expr = apply_synonyms(expr, options.synonyms.graph(segment.synonym_version));
+        let matches = evaluate_segment(snapshot, segment, &segment_expr, options, &analyzer);
         for (ordinal, evidence) in matches {
             let Some(doc) = segment.document(ordinal) else {
                 continue;
@@ -109,27 +120,35 @@ pub fn execute(snapshot: &Snapshot, expr: &Expr, options: &SearchOptions) -> Vec
             if !snapshot.is_live(&doc.key) {
                 continue;
             }
-            let score = evidence
-                .score_parts
-                .iter()
-                .map(|part| {
-                    options.bm25.score(
-                        &stats,
-                        doc,
-                        &part.field,
-                        part.frequency,
-                        part.document_frequency,
-                        part.boost,
-                    )
-                })
-                .sum();
-            hits.push(SearchHit {
-                key: doc.key.clone(),
-                score,
-                highlights: render_highlights(doc, &evidence.ranges, options.highlight_context),
-                matched_terms: evidence.terms,
-            });
+            merge_evidence(per_doc.entry(doc.key.clone()).or_default(), &evidence);
+            stored.insert(doc.key.clone(), doc);
         }
+    }
+    let mut hits = Vec::with_capacity(per_doc.len());
+    for (key, evidence) in per_doc {
+        let Some(doc) = stored.get(key.as_str()).copied() else {
+            continue;
+        };
+        let score = evidence
+            .score_parts
+            .iter()
+            .map(|part| {
+                options.bm25.score(
+                    &stats,
+                    doc,
+                    &part.field,
+                    part.frequency,
+                    part.document_frequency,
+                    part.boost,
+                )
+            })
+            .sum();
+        hits.push(SearchHit {
+            key,
+            score,
+            highlights: render_highlights(doc, &evidence.ranges, options.highlight_context),
+            matched_terms: evidence.terms,
+        });
     }
     hits.sort_by(|a, b| b.score.total_cmp(&a.score).then_with(|| a.key.cmp(&b.key)));
     hits.into_iter()
@@ -408,15 +427,19 @@ fn global_df(snapshot: &Snapshot, field: Option<&str>, term: &str) -> usize {
 }
 
 fn merge_evidence(target: &mut MatchEvidence, other: &MatchEvidence) {
-    let mut seen: BTreeSet<(String, String)> = target
-        .score_parts
-        .iter()
-        .map(|p| (p.field.clone(), p.term.clone()))
-        .collect();
+    // Same (field, term) evidence folds together: score parts carry the
+    // summed real term frequency so BM25 sees one document-level frequency.
     for part in &other.score_parts {
-        if seen.insert((part.field.clone(), part.term.clone())) {
-            target.score_parts.push(part.clone());
+        if let Some(existing) = target
+            .score_parts
+            .iter_mut()
+            .find(|candidate| candidate.field == part.field && candidate.term == part.term)
+        {
+            existing.frequency += part.frequency;
+            // Document frequency is corpus-wide and identical for the same term.
+            continue;
         }
+        target.score_parts.push(part.clone());
     }
     for (field, ranges) in &other.ranges {
         let target_ranges = target.ranges.entry(field.clone()).or_default();
@@ -425,11 +448,7 @@ fn merge_evidence(target: &mut MatchEvidence, other: &MatchEvidence) {
         target_ranges.dedup();
     }
     for (term, count) in &other.terms {
-        target
-            .terms
-            .entry(term.clone())
-            .and_modify(|v| *v = (*v).max(*count))
-            .or_insert(*count);
+        *target.terms.entry(term.clone()).or_default() += count;
     }
 }
 

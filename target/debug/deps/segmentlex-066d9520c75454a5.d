@@ -1,0 +1,23 @@
+/workspace/78-segmentlex-01/target/debug/deps/segmentlex-066d9520c75454a5.d: src/lib.rs src/analysis/mod.rs src/analysis/synonym.rs src/catalog/mod.rs src/catalog/manifest.rs src/catalog/snapshot.rs src/ingest/mod.rs src/merge/mod.rs src/model.rs src/postings/mod.rs src/postings/codec.rs src/postings/cursor.rs src/postings/dictionary.rs src/postings/segment.rs src/query/mod.rs src/query/parser.rs src/query/reference.rs src/scoring/mod.rs src/verify.rs
+
+/workspace/78-segmentlex-01/target/debug/deps/libsegmentlex-066d9520c75454a5.rmeta: src/lib.rs src/analysis/mod.rs src/analysis/synonym.rs src/catalog/mod.rs src/catalog/manifest.rs src/catalog/snapshot.rs src/ingest/mod.rs src/merge/mod.rs src/model.rs src/postings/mod.rs src/postings/codec.rs src/postings/cursor.rs src/postings/dictionary.rs src/postings/segment.rs src/query/mod.rs src/query/parser.rs src/query/reference.rs src/scoring/mod.rs src/verify.rs
+
+src/lib.rs:
+src/analysis/mod.rs:
+src/analysis/synonym.rs:
+src/catalog/mod.rs:
+src/catalog/manifest.rs:
+src/catalog/snapshot.rs:
+src/ingest/mod.rs:
+src/merge/mod.rs:
+src/model.rs:
+src/postings/mod.rs:
+src/postings/codec.rs:
+src/postings/cursor.rs:
+src/postings/dictionary.rs:
+src/postings/segment.rs:
+src/query/mod.rs:
+src/query/parser.rs:
+src/query/reference.rs:
+src/scoring/mod.rs:
+src/verify.rs:

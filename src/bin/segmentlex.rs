@@ -1,6 +1,8 @@
 use std::env;
 use std::path::PathBuf;
 
+use segmentlex::analysis::Analyzer;
+use segmentlex::analysis::synonym::SynonymGraph;
 use segmentlex::merge::Merger;
 use segmentlex::{
     Catalog, Document, DocumentBatch, Field, IndexWriter, QueryParser, SearchOptions,
@@ -74,6 +76,14 @@ fn demo(root: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         ],
     ));
     writer.commit(first)?;
+
+    // Versioned synonym graph: word <-> multi-word phrase, symmetric.
+    let graph = SynonymGraph::builder(1)
+        .add_rule(&Analyzer::v2(), &["dog"], &["domestic", "canine"])?
+        .build()?;
+    catalog.register_synonyms(graph)?;
+    catalog.set_synonym_version(1)?;
+
     let mut second = DocumentBatch::new();
     second.push(Document::new(
         "doc-c",
@@ -82,21 +92,36 @@ fn demo(root: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             Field::new("body", "merge keeps phrase score and highlight stable"),
         ],
     ));
+    second.push(Document::new(
+        "doc-d",
+        vec![
+            Field::new("title", "Pet notes"),
+            Field::new("body", "the domestic canine naps after lunch"),
+        ],
+    ));
     writer.commit(second)?;
-    let expr = QueryParser::default().parse("body:\"term positions\" OR title:merge")?;
+
+    let mut options = SearchOptions::default();
+    options.synonyms = catalog.synonym_registry();
+    let phrase = QueryParser::default().parse("body:\"term positions\" OR title:merge")?;
+    let synonym = QueryParser::default().parse("body:dog")?;
     println!(
-        "generation={} before={:?}",
+        "generation={} phrase={:?}",
         catalog.generation(),
-        catalog.snapshot().search(&expr, &SearchOptions::default())
+        catalog.snapshot().search(&phrase, &options)
+    );
+    println!(
+        "synonym dog (expands to \"domestic canine\")={:?}",
+        catalog.snapshot().search(&synonym, &options)
     );
     let merger = Merger::new(catalog.clone());
     if let Some(plan) = merger.plan_all() {
         println!("merge={:?}", merger.execute(plan)?)
     }
     println!(
-        "generation={} after={:?}",
+        "generation={} after_merge={:?}",
         catalog.generation(),
-        catalog.snapshot().search(&expr, &SearchOptions::default())
+        catalog.snapshot().search(&synonym, &options)
     );
     Ok(())
 }

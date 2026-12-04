@@ -1,6 +1,10 @@
 //! Text analysis shared by indexing, query parsing and the slow reference path.
 
+pub mod synonym;
+
 use crate::model::Token;
+use crate::query::Expr;
+use synonym::SynonymGraph;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Analyzer {
@@ -59,6 +63,99 @@ impl Analyzer {
             start: start as u32,
             end: end as u32,
         }
+    }
+}
+
+/// Rewrites a query against one segment's write-time synonym graph.
+///
+/// Every alternative keeps the original field scope, so phrase paths can
+/// never cross fields. Exchanged sequences are matched through real
+/// postings whose positions are strictly increasing, which also rules out
+/// any backwards position. With an empty/absent graph the expression is
+/// returned structurally unchanged.
+pub fn apply_synonyms(expr: &Expr, graph: Option<&SynonymGraph>) -> Expr {
+    let Some(graph) = graph else {
+        return expr.clone();
+    };
+    match expr {
+        Expr::Term {
+            field,
+            term,
+            prefix,
+            boost,
+        } => {
+            if *prefix {
+                // Prefix expansion is a dictionary operation; synonyms do not apply.
+                return expr.clone();
+            }
+            let alternatives: Vec<Expr> = graph
+                .term_paths(term)
+                .into_iter()
+                .map(|path| path_expr(field.clone(), path, *boost))
+                .collect();
+            disjoin(alternatives, expr)
+        }
+        Expr::Phrase {
+            field,
+            terms,
+            slop,
+            boost,
+        } => {
+            let alternatives: Vec<Expr> = graph
+                .phrase_paths(terms)
+                .into_iter()
+                .map(|path| Expr::Phrase {
+                    field: field.clone(),
+                    terms: path,
+                    slop: *slop,
+                    boost: *boost,
+                })
+                .collect();
+            disjoin(alternatives, expr)
+        }
+        Expr::And(children) => Expr::And(
+            children
+                .iter()
+                .map(|child| apply_synonyms(child, Some(graph)))
+                .collect(),
+        ),
+        Expr::Or(children) => Expr::Or(
+            children
+                .iter()
+                .map(|child| apply_synonyms(child, Some(graph)))
+                .collect(),
+        ),
+        Expr::Not(child) => Expr::Not(Box::new(apply_synonyms(child, Some(graph)))),
+        Expr::All => expr.clone(),
+    }
+}
+
+fn path_expr(field: Option<String>, path: Vec<String>, boost: f64) -> Expr {
+    if path.len() == 1 {
+        Expr::Term {
+            field,
+            term: path.into_iter().next().unwrap(),
+            prefix: false,
+            boost,
+        }
+    } else {
+        Expr::Phrase {
+            field,
+            terms: path,
+            slop: 0,
+            boost,
+        }
+    }
+}
+
+fn disjoin(alternatives: Vec<Expr>, original: &Expr) -> Expr {
+    let mut alternatives = alternatives;
+    if alternatives.len() == 1 {
+        alternatives.pop().unwrap()
+    } else if alternatives.is_empty() {
+        original.clone()
+    } else {
+        Expr::Or(alternatives)
     }
 }
 

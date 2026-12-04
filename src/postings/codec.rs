@@ -10,17 +10,21 @@ use crate::model::{Field, FieldStats, StoredDocument, TextRange};
 
 const MAGIC_V1: &[u8; 8] = b"SEGLX01\0";
 const MAGIC_V2: &[u8; 8] = b"SEGLX02\0";
+const MAGIC_V3: &[u8; 8] = b"SEGLX03\0";
 
 pub fn write_segment(path: &Path, segment: &Segment) -> io::Result<()> {
     let temp = path.with_extension("tmp");
     let mut writer = BufWriter::new(File::create(&temp)?);
-    writer.write_all(if segment.format_version == 1 {
-        MAGIC_V1
-    } else {
-        MAGIC_V2
-    })?;
+    let format_version = segment.format_version;
+    writer.write_all(magic_for(format_version))?;
     write_u64(&mut writer, segment.id)?;
     write_u16(&mut writer, segment.analyzer_version)?;
+    if format_version == 3 {
+        if segment.synonym_version == 0 {
+            return Err(invalid("v3 segment must declare a synonym version"));
+        }
+        write_u16(&mut writer, segment.synonym_version)?;
+    }
     write_u32(&mut writer, segment.docs.len() as u32)?;
     for doc in &segment.docs {
         write_string(&mut writer, &doc.key)?;
@@ -47,7 +51,7 @@ pub fn write_segment(path: &Path, segment: &Segment) -> io::Result<()> {
             write_u32(&mut writer, posting.positions.len() as u32)?;
             let mut previous = 0u32;
             for (idx, value) in posting.positions.iter().enumerate() {
-                let encoded = if segment.format_version == 1 || idx == 0 {
+                let encoded = if format_version == 1 || idx == 0 {
                     *value
                 } else {
                     value.checked_sub(previous).ok_or_else(|| {
@@ -78,11 +82,24 @@ pub fn read_segment(path: &Path) -> io::Result<Segment> {
         1
     } else if &magic == MAGIC_V2 {
         2
+    } else if &magic == MAGIC_V3 {
+        3
     } else {
         return Err(invalid("unknown segment magic"));
     };
     let id = read_u64(&mut reader)?;
     let analyzer_version = read_u16(&mut reader)?;
+    let synonym_version = if version == 3 {
+        let stored = read_u16(&mut reader)?;
+        if stored == 0 {
+            return Err(invalid(
+                "v3 segment must declare a non-zero synonym version",
+            ));
+        }
+        stored
+    } else {
+        0
+    };
     let doc_count = checked_count(read_u32(&mut reader)?, 10_000_000)?;
     let mut docs = Vec::with_capacity(doc_count);
     for _ in 0..doc_count {
@@ -167,10 +184,19 @@ pub fn read_segment(path: &Path) -> io::Result<Segment> {
         id,
         format_version: version,
         analyzer_version,
+        synonym_version,
         docs,
         postings,
         terms,
     })
+}
+
+fn magic_for(version: u16) -> &'static [u8; 8] {
+    match version {
+        1 => MAGIC_V1,
+        3 => MAGIC_V3,
+        _ => MAGIC_V2,
+    }
 }
 
 fn invalid(message: &str) -> io::Error {
