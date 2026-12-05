@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
-use crate::catalog::Snapshot;
+use crate::catalog::{Manifest, Snapshot};
 use crate::postings::Segment;
 use crate::query::{Expr, SearchOptions, reference};
 
@@ -41,13 +41,22 @@ impl fmt::Display for VerificationReport {
 }
 
 pub fn verify_snapshot(snapshot: &Snapshot) -> VerificationReport {
+    let segments: Vec<&Segment> = snapshot.segments().collect();
+    verify_view(snapshot.manifest(), &segments)
+}
+
+/// Verifies a manifest's segment set and deletion view without going through
+/// a live catalog, so recovery can audit versions that are not currently
+/// published. Checks segment structure and that applying the deletion view
+/// leaves at most one live copy of every document key.
+pub fn verify_view(manifest: &Manifest, segments: &[&Segment]) -> VerificationReport {
     let mut report = VerificationReport::default();
     let mut live_keys = BTreeSet::new();
-    for segment in snapshot.segments() {
+    for segment in segments {
         report.segments += 1;
         verify_segment(segment, &mut report);
         for doc in &segment.docs {
-            if snapshot.is_live(&doc.key) && !live_keys.insert(doc.key.clone()) {
+            if !manifest.deleted.contains(&doc.key) && !live_keys.insert(doc.key.clone()) {
                 report.issues.push(VerificationIssue {
                     segment: Some(segment.id),
                     document: Some(doc.key.clone()),

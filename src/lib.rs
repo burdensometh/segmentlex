@@ -9,6 +9,7 @@ pub mod merge;
 pub mod model;
 pub mod postings;
 pub mod query;
+pub mod recover;
 pub mod scoring;
 pub mod verify;
 

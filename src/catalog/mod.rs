@@ -1,4 +1,4 @@
-mod manifest;
+pub(crate) mod manifest;
 mod snapshot;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -19,6 +19,7 @@ pub use snapshot::Snapshot;
 pub enum FaultPoint {
     None,
     AfterSegmentSync,
+    AfterManifestWrite,
     BeforeManifestRename,
     AfterManifestRename,
 }
@@ -68,7 +69,7 @@ impl Catalog {
         fs::create_dir_all(root.join("segments"))?;
         fs::create_dir_all(root.join("manifests"))?;
         let manifest = Manifest::empty();
-        manifest::write_current(&root, &manifest)?;
+        manifest::write_current(&root, &manifest, FaultPoint::None)?;
         Self::open(root)
     }
 
@@ -245,7 +246,7 @@ impl Catalog {
         if fault == FaultPoint::BeforeManifestRename {
             return Err(CatalogError::Injected(fault));
         }
-        manifest::write_current(&state.root, &next)?;
+        manifest::write_current(&state.root, &next, fault)?;
         if let Some(segment) = new_segment {
             state.segments.insert(segment.id, Arc::new(segment));
         }

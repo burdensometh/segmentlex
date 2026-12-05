@@ -1,8 +1,9 @@
 use std::collections::BTreeSet;
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::Path;
 
+use super::{CatalogError, FaultPoint};
 use crate::model::Generation;
 use crate::postings::SegmentId;
 
@@ -33,20 +34,58 @@ impl Manifest {
     }
 }
 
-pub fn write_current(root: &Path, manifest: &Manifest) -> io::Result<()> {
-    let body = encode(manifest);
-    let manifests = root.join("manifests");
-    fs::create_dir_all(&manifests)?;
-    let versioned = manifests.join(format!("manifest-{:020}.txt", manifest.generation));
-    write_sync(&versioned, body.as_bytes())?;
+pub fn file_name(generation: Generation) -> String {
+    format!("manifest-{generation:020}.txt")
+}
+
+pub fn parse_file_name(name: &str) -> Option<Generation> {
+    let digits = name.strip_prefix("manifest-")?.strip_suffix(".txt")?;
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok()
+}
+
+/// Serializes CURRENT pointer swaps across processes. The lock is released
+/// when the returned file is dropped, including on process death.
+pub fn lock_pointer(root: &Path) -> io::Result<File> {
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(root.join("CURRENT.lock"))?;
+    file.lock()?;
+    Ok(file)
+}
+
+/// Atomically points CURRENT at an existing manifest file. The caller must
+/// hold the pointer lock (see [`lock_pointer`]).
+pub fn write_pointer_locked(root: &Path, name: &str) -> io::Result<()> {
     let pointer_temp = root.join("CURRENT.tmp");
-    write_sync(
-        &pointer_temp,
-        versioned.file_name().unwrap().to_string_lossy().as_bytes(),
-    )?;
+    write_sync(&pointer_temp, name.as_bytes())?;
     fs::rename(&pointer_temp, root.join("CURRENT"))?;
     #[cfg(unix)]
     File::open(root)?.sync_all()?;
+    Ok(())
+}
+
+pub fn write_current(
+    root: &Path,
+    manifest: &Manifest,
+    fault: FaultPoint,
+) -> Result<(), CatalogError> {
+    let body = encode(manifest);
+    let manifests = root.join("manifests");
+    fs::create_dir_all(&manifests)?;
+    let versioned = manifests.join(file_name(manifest.generation));
+    write_sync(&versioned, body.as_bytes())?;
+    if fault == FaultPoint::AfterManifestWrite {
+        return Err(CatalogError::Injected(fault));
+    }
+    let name = versioned.file_name().unwrap().to_string_lossy().into_owned();
+    let _guard = lock_pointer(root)?;
+    write_pointer_locked(root, &name)?;
     Ok(())
 }
 
@@ -80,7 +119,7 @@ fn encode(m: &Manifest) -> String {
     out
 }
 
-fn decode(body: &str) -> io::Result<Manifest> {
+pub fn decode(body: &str) -> io::Result<Manifest> {
     let mut lines = body.lines();
     if lines.next() != Some("segmentlex-manifest-v1") {
         return Err(invalid("unknown manifest header"));

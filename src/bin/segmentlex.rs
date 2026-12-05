@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use segmentlex::merge::Merger;
 use segmentlex::{
-    Catalog, Document, DocumentBatch, Field, IndexWriter, QueryParser, SearchOptions,
+    Catalog, Document, DocumentBatch, Field, Generation, IndexWriter, QueryParser, SearchOptions,
 };
 
 fn main() {
@@ -45,8 +45,32 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             Ok(())
         }
+        "recover" => {
+            let root = args.next().ok_or("recover requires INDEX")?;
+            let rest: Vec<String> = args.collect();
+            match rest.as_slice() {
+                [] => {
+                    print!("{}", segmentlex::recover::inspect(&root)?);
+                    Ok(())
+                }
+                [flag, generation] if flag == "--apply" => {
+                    let generation: Generation = generation
+                        .parse()
+                        .map_err(|_| "recover --apply requires a generation number")?;
+                    let outcome = segmentlex::recover::apply(&root, generation)?;
+                    println!(
+                        "restored generation {} ({})",
+                        outcome.restored, outcome.verification
+                    );
+                    Ok(())
+                }
+                _ => Err("usage: segmentlex recover INDEX [--apply GENERATION]".into()),
+            }
+        }
         _ => {
-            println!("usage: segmentlex demo [INDEX] | query INDEX QUERY | merge INDEX");
+            println!(
+                "usage: segmentlex demo [INDEX] | query INDEX QUERY | merge INDEX | recover INDEX [--apply GENERATION]"
+            );
             Ok(())
         }
     }
