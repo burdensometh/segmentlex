@@ -355,38 +355,89 @@ fn phrase_matches(
     result
 }
 
+/// Work counters for the positional phrase matcher. `positions_examined`
+/// counts reads of position-table entries; it grows with the total length of
+/// the position tables, never with the square of a single table.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct PhraseScanStats {
+    pub positions_examined: usize,
+    pub starts_examined: usize,
+}
+
 fn positional_ranges(postings: &[&Posting], slop: u32) -> Vec<TextRange> {
-    let mut result = Vec::new();
-    for (first_index, start_position) in postings[0].positions.iter().enumerate() {
-        let mut previous = *start_position;
-        let mut end_offset = postings[0].offsets[first_index].end;
-        let mut ok = true;
-        for posting in &postings[1..] {
-            let upper = previous.saturating_add(slop).saturating_add(1);
-            match posting
-                .positions
-                .iter()
-                .enumerate()
-                .find(|(_, p)| **p > previous && **p <= upper)
-            {
-                Some((idx, position)) => {
-                    previous = *position;
-                    end_offset = posting.offsets[idx].end;
-                }
-                None => {
-                    ok = false;
+    positional_ranges_with_stats(postings, slop).0
+}
+
+/// Streaming positional phrase matcher.
+///
+/// Each phrase term owns one cursor into its position table. Cursors only
+/// move forward, so a repeated-word-dense field is scanned once per term
+/// table instead of rescanning from index zero for every start. The
+/// semantics stay exactly those of a naive sliding-window scan: for each
+/// occurrence of the first term the matcher greedily takes the leftmost
+/// later position of each next term within `previous + slop + 1`, and fails
+/// that start without backtracking when no such position exists.
+///
+/// Positions are strictly increasing inside one match, so a single token
+/// position is never reused. The caller supplies postings for exactly one
+/// (segment, document, field) instance: no cursor can carry across a field
+/// boundary or a tombstoned document because the scan never runs across
+/// documents.
+fn positional_ranges_with_stats(
+    postings: &[&Posting],
+    slop: u32,
+) -> (Vec<TextRange>, PhraseScanStats) {
+    let mut stats = PhraseScanStats::default();
+    let Some(first) = postings.first() else {
+        return (Vec::new(), stats);
+    };
+    if first.positions.is_empty() || postings.iter().any(|p| p.positions.is_empty()) {
+        return (Vec::new(), stats);
+    }
+    let mut cursors = vec![0usize; postings.len()];
+    let mut ranges = Vec::new();
+    for (start_index, &start_position) in first.positions.iter().enumerate() {
+        stats.starts_examined += 1;
+        let Some(start_range) = first.offsets.get(start_index) else {
+            continue;
+        };
+        let mut previous = start_position;
+        let mut end_offset = start_range.end;
+        let mut matched = true;
+        for (term_index, posting) in postings.iter().enumerate().skip(1) {
+            let cursor = &mut cursors[term_index];
+            let positions = &posting.positions;
+            while *cursor < positions.len() {
+                stats.positions_examined += 1;
+                if positions[*cursor] > previous {
                     break;
                 }
+                *cursor += 1;
             }
+            let Some(&candidate) = positions.get(*cursor) else {
+                matched = false;
+                break;
+            };
+            let upper = previous.saturating_add(slop).saturating_add(1);
+            if candidate > upper {
+                matched = false;
+                break;
+            }
+            let Some(range) = posting.offsets.get(*cursor) else {
+                matched = false;
+                break;
+            };
+            previous = candidate;
+            end_offset = range.end;
         }
-        if ok {
-            result.push(TextRange {
-                start: postings[0].offsets[first_index].start,
+        if matched {
+            ranges.push(TextRange {
+                start: start_range.start,
                 end: end_offset,
             });
         }
     }
-    result
+    (ranges, stats)
 }
 
 fn global_df(snapshot: &Snapshot, field: Option<&str>, term: &str) -> usize {
@@ -465,4 +516,182 @@ fn render_highlights(
         }
     }
     out
+}
+
+#[cfg(test)]
+mod phrase_tests {
+    use super::*;
+    use crate::analysis::Analyzer;
+    use crate::model::{TextRange, Token};
+    use crate::query::reference::phrase_ranges_in_tokens;
+
+    fn token(term: &str, position: u32, start: u32, end: u32) -> Token {
+        Token {
+            term: term.into(),
+            position,
+            start,
+            end,
+        }
+    }
+
+    /// Builds single-document postings from a token stream, mirroring what
+    /// `Segment::build` produces for one field of one document.
+    fn postings_from(tokens: &[Token], terms: &[String]) -> Vec<Posting> {
+        terms
+            .iter()
+            .map(|term| {
+                let mut positions = Vec::new();
+                let mut offsets = Vec::new();
+                for t in tokens.iter().filter(|t| &t.term == term) {
+                    positions.push(t.position);
+                    offsets.push(TextRange {
+                        start: t.start,
+                        end: t.end,
+                    });
+                }
+                Posting {
+                    doc: 0,
+                    positions,
+                    offsets,
+                }
+            })
+            .collect()
+    }
+
+    fn analyze(text: &str) -> Vec<Token> {
+        Analyzer::v2().analyze(text)
+    }
+
+    fn check(text: &str, terms: &[&str], slop: u32) {
+        let tokens = analyze(text);
+        let normalized: Vec<String> = terms.iter().map(|t| t.to_string()).collect();
+        let postings = postings_from(&tokens, &normalized);
+        let refs: Vec<&Posting> = postings.iter().collect();
+        let (streamed, stats) = positional_ranges_with_stats(&refs, slop);
+        let naive = phrase_ranges_in_tokens(&tokens, &normalized, slop);
+        assert_eq!(streamed, naive, "text={text:?} terms={terms:?} slop={slop}");
+        assert_eq!(naive, positional_ranges(&refs, slop));
+        let total_positions: usize = postings.iter().map(|p| p.positions.len()).sum();
+        // Each cursor advances at most once per start, so work is bounded by
+        // the summed table lengths plus one revisit per (start, later term).
+        let bound = total_positions + stats.starts_examined * postings.len().saturating_sub(1);
+        assert!(
+            stats.positions_examined <= bound,
+            "scan work {} > bound {} (tables {}, starts {}) for {text:?}",
+            stats.positions_examined,
+            bound,
+            total_positions,
+            stats.starts_examined
+        );
+    }
+
+    #[test]
+    fn exact_phrase_on_repeated_words_matches_naive() {
+        check("a a a a b", &["a", "b"], 0);
+        check("a a a a", &["a", "a"], 0);
+        check("a b a b a b", &["a", "b"], 0);
+        check("x x x x x x x y", &["x", "y"], 0);
+        check("a a a a a a a a a a b b b", &["a", "b"], 0);
+        check("a a a", &["a", "a", "a"], 0);
+        check("a a b a a b", &["a", "a", "b"], 0);
+    }
+
+    #[test]
+    fn slop_nearness_matches_naive() {
+        for slop in 0..4 {
+            check("a x a y a b b", &["a", "b"], slop);
+            check("a a a b b c c", &["a", "b", "c"], slop);
+            check("a b a b", &["a", "b"], slop);
+            check("a x x x b", &["a", "b"], slop);
+            check("a b c d e", &["a", "c"], slop);
+        }
+    }
+
+    #[test]
+    fn repeated_word_phrases_match_naive_with_slop() {
+        for slop in 0..3 {
+            check("a a a a a a", &["a", "a"], slop);
+            check("a a a a a a", &["a", "a", "a"], slop);
+            check("a a a a a a b a a", &["a", "a", "b"], slop);
+        }
+    }
+
+    #[test]
+    fn no_match_and_empty_table_cases() {
+        check("a b c a", &["b", "a"], 0);
+        check("nothing here", &["a", "b"], 0);
+        check("a b", &["c"], 0);
+    }
+
+    #[test]
+    fn identical_terms_never_reuse_a_position() {
+        let tokens = analyze("a a a");
+        let terms = vec!["a".to_string(), "a".to_string()];
+        let postings = postings_from(&tokens, &terms);
+        let refs: Vec<&Posting> = postings.iter().collect();
+        let ranges = positional_ranges(&refs, 0);
+        assert_eq!(
+            ranges,
+            vec![
+                TextRange { start: 0, end: 3 },
+                TextRange { start: 2, end: 5 },
+            ]
+        );
+    }
+
+    fn lcg(state: &mut u64) -> u64 {
+        *state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        *state >> 33
+    }
+
+    #[test]
+    fn randomized_streamed_ranges_match_naive_oracle() {
+        // Deterministic pseudo-random token streams over a tiny alphabet stress
+        // repeated-word density, slop windows and no-match tails at once.
+        let mut state = 0x5eed_u64;
+        for _case in 0..2000 {
+            let len = 1 + (lcg(&mut state) % 24) as usize;
+            let alphabet = ["a", "b", "c"];
+            let mut tokens = Vec::new();
+            for i in 0..len {
+                let pick = (lcg(&mut state) % alphabet.len() as u64) as usize;
+                tokens.push(token(alphabet[pick], i as u32, (i as u32) * 2, i as u32 * 2 + 1));
+            }
+            let term_count = 1 + (lcg(&mut state) % 3) as usize;
+            let terms: Vec<String> = (0..term_count)
+                .map(|_| alphabet[(lcg(&mut state) % 3) as usize].to_string())
+                .collect();
+            let slop = (lcg(&mut state) % 4) as u32;
+            let postings = postings_from(&tokens, &terms);
+            let refs: Vec<&Posting> = postings.iter().collect();
+            let (streamed, _stats) = positional_ranges_with_stats(&refs, slop);
+            let naive = phrase_ranges_in_tokens(&tokens, &terms, slop);
+            assert_eq!(streamed, naive, "tokens={tokens:?} terms={terms:?} slop={slop}");
+        }
+    }
+
+    #[test]
+    fn monotone_cursors_do_not_rescan_long_dense_tables() {
+        // 4000 "a" tokens followed by one "b". A naive rescan from index zero
+        // for each "a" start would be quadratic; the streaming matcher must
+        // stay near-linear in the summed table lengths.
+        let mut tokens = Vec::new();
+        for i in 0..4000u32 {
+            tokens.push(token("a", i, i * 2, i * 2 + 1));
+        }
+        tokens.push(token("b", 10_000, 20_000, 20_001));
+        let terms = vec!["a".to_string(), "b".to_string()];
+        let postings = postings_from(&tokens, &terms);
+        let refs: Vec<&Posting> = postings.iter().collect();
+        let (ranges, stats) = positional_ranges_with_stats(&refs, 0);
+        assert!(ranges.is_empty());
+        let total_positions: usize = postings.iter().map(|p| p.positions.len()).sum();
+        assert!(
+            stats.positions_examined < 2 * total_positions + 8,
+            "expected near-linear work, examined {} for {} positions",
+            stats.positions_examined,
+            total_positions
+        );
+        assert_eq!(ranges, phrase_ranges_in_tokens(&tokens, &terms, 0));
+    }
 }

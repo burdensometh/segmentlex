@@ -21,6 +21,7 @@ cargo run -- merge /tmp/segmentlex-demo
 - `rust`：所有字段的词项。
 - `title:rust`：字段词项。
 - `body:"term positions"`：字段内精确短语。
+- 短语的 slop 邻近按位置单调推进匹配：每个短语词项持有一个只前进的位置游标，同一词位在一次匹配中不会被复用；扫描工作量随各位置表总长度增长，重复词密集字段也不会退化为逐起点回扫。`query::reference::phrase_ranges_in_tokens` 是独立的朴素滑窗参照，用于核对命中范围完全一致。
 - `pre*`：有界词典前缀展开。
 - `a AND b`、`a OR b`、`NOT a` 和括号。相邻主表达式等价于 `AND`。
 
