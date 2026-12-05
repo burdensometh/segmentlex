@@ -39,9 +39,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             let root = args.next().ok_or("merge requires INDEX")?;
             let catalog = Catalog::open(root)?;
             let merger = Merger::new(catalog);
-            match merger.plan_all() {
-                Some(plan) => println!("{:?}", merger.execute(plan)?),
-                None => println!("nothing to merge"),
+            let receipts = merger.compact()?;
+            if receipts.is_empty() {
+                println!("nothing to merge");
+            } else {
+                for receipt in receipts {
+                    println!("{receipt:?}");
+                }
             }
             Ok(())
         }
@@ -90,9 +94,8 @@ fn demo(root: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         catalog.snapshot().search(&expr, &SearchOptions::default())
     );
     let merger = Merger::new(catalog.clone());
-    if let Some(plan) = merger.plan_all() {
-        println!("merge={:?}", merger.execute(plan)?)
-    }
+    let receipts = merger.compact()?;
+    println!("merge={receipts:?}");
     println!(
         "generation={} after={:?}",
         catalog.generation(),

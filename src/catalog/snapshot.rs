@@ -43,6 +43,9 @@ impl Snapshot {
             .iter()
             .filter_map(|m| self.segments.get(&m.id).map(AsRef::as_ref))
     }
+    pub fn segment(&self, id: SegmentId) -> Option<&Segment> {
+        self.segments.get(&id).map(AsRef::as_ref)
+    }
     pub fn is_live(&self, key: &str) -> bool {
         !self.manifest.deleted.contains(key)
     }

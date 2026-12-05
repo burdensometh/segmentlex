@@ -12,6 +12,11 @@ pub struct SegmentMeta {
     pub file: String,
     pub docs: u32,
     pub format_version: u16,
+    /// Encoded size of the segment file in bytes, used by tiered merge planning.
+    pub bytes: u64,
+    /// Compaction tier the segment was published into (0 for freshly flushed
+    /// segments, larger for merge outputs).
+    pub level: u16,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -60,17 +65,22 @@ pub fn read_current(root: &Path) -> io::Result<Manifest> {
     decode(&body)
 }
 
+const HEADER_V1: &str = "segmentlex-manifest-v1";
+const HEADER_V2: &str = "segmentlex-manifest-v2";
+
 fn encode(m: &Manifest) -> String {
     let mut out = format!(
-        "segmentlex-manifest-v1\ngeneration\t{}\nnext_segment_id\t{}\n",
+        "{HEADER_V2}\ngeneration\t{}\nnext_segment_id\t{}\n",
         m.generation, m.next_segment_id
     );
     for segment in &m.segments {
         out.push_str(&format!(
-            "segment\t{}\t{}\t{}\t{}\n",
+            "segment\t{}\t{}\t{}\t{}\t{}\t{}\n",
             segment.id,
             segment.docs,
             segment.format_version,
+            segment.bytes,
+            segment.level,
             hex(segment.file.as_bytes())
         ));
     }
@@ -82,9 +92,12 @@ fn encode(m: &Manifest) -> String {
 
 fn decode(body: &str) -> io::Result<Manifest> {
     let mut lines = body.lines();
-    if lines.next() != Some("segmentlex-manifest-v1") {
-        return Err(invalid("unknown manifest header"));
-    }
+    let header = lines.next();
+    let version = match header {
+        Some(HEADER_V1) => 1,
+        Some(HEADER_V2) => 2,
+        _ => return Err(invalid("unknown manifest header")),
+    };
     let generation = parse_pair(lines.next(), "generation")?;
     let next_segment_id = parse_pair(lines.next(), "next_segment_id")?;
     let mut segments = Vec::new();
@@ -92,28 +105,36 @@ fn decode(body: &str) -> io::Result<Manifest> {
     let mut ids = BTreeSet::new();
     for line in lines {
         let parts: Vec<_> = line.split('\t').collect();
-        match parts.as_slice() {
-            ["segment", id, docs, version, file] => {
-                let id = parse(id)?;
-                if !ids.insert(id) {
-                    return Err(invalid("duplicate segment id"));
-                }
-                segments.push(SegmentMeta {
-                    id,
-                    docs: parse(docs)?,
-                    format_version: parse(version)?,
-                    file: String::from_utf8(unhex(file)?)
-                        .map_err(|_| invalid("segment filename is not UTF-8"))?,
-                });
-            }
-            ["deleted", key] => {
+        let segment = match (version, parts.as_slice()) {
+            (1, ["segment", id, docs, format_version, file]) => SegmentMeta {
+                id: parse(id)?,
+                docs: parse(docs)?,
+                format_version: parse(format_version)?,
+                bytes: 0,
+                level: 0,
+                file: file_name(file)?,
+            },
+            (2, ["segment", id, docs, format_version, bytes, level, file]) => SegmentMeta {
+                id: parse(id)?,
+                docs: parse(docs)?,
+                format_version: parse(format_version)?,
+                bytes: parse(bytes)?,
+                level: parse(level)?,
+                file: file_name(file)?,
+            },
+            (_, ["deleted", key]) => {
                 deleted.insert(
                     String::from_utf8(unhex(key)?)
                         .map_err(|_| invalid("document key is not UTF-8"))?,
                 );
+                continue;
             }
             _ => return Err(invalid("malformed manifest line")),
+        };
+        if !ids.insert(segment.id) {
+            return Err(invalid("duplicate segment id"));
         }
+        segments.push(segment);
     }
     Ok(Manifest {
         generation,
@@ -121,6 +142,10 @@ fn decode(body: &str) -> io::Result<Manifest> {
         segments,
         deleted,
     })
+}
+
+fn file_name(value: &str) -> io::Result<String> {
+    String::from_utf8(unhex(value)?).map_err(|_| invalid("segment filename is not UTF-8"))
 }
 
 fn parse_pair<T: std::str::FromStr>(line: Option<&str>, label: &str) -> io::Result<T> {

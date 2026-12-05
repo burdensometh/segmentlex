@@ -54,3 +54,13 @@ pub fn populated(label: &str) -> (TempIndex, Catalog) {
     writer.commit(second).unwrap();
     (temp, catalog)
 }
+
+/// Keys currently live in a snapshot, in sorted order.
+#[allow(dead_code)]
+pub fn live_keys(catalog: &Catalog) -> Vec<String> {
+    catalog
+        .snapshot()
+        .live_documents()
+        .map(|(_, _, doc)| doc.key.clone())
+        .collect()
+}
