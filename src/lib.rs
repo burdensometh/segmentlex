@@ -15,4 +15,6 @@ pub mod verify;
 pub use catalog::{Catalog, CatalogError, FaultPoint, Snapshot};
 pub use ingest::{DocumentBatch, IndexWriter};
 pub use model::{Document, Field, Generation, SearchHit};
-pub use query::{Expr, QueryParser, SearchOptions};
+pub use query::execute_profiled;
+pub use query::{Expr, QueryParser, SearchOptions, SearchProfile};
+pub use scoring::{Bm25, CorpusStats};

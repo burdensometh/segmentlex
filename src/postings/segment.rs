@@ -1,5 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
+use super::blockmax::BlockMaxIndex;
 use crate::analysis::Analyzer;
 use crate::model::{DocOrdinal, Document, FieldStats, StoredDocument, TextRange};
 
@@ -32,6 +34,10 @@ pub struct Segment {
     pub docs: Vec<StoredDocument>,
     pub postings: BTreeMap<PostingKey, Vec<Posting>>,
     pub terms: BTreeSet<(String, String)>,
+    /// Derived block-max component index used for score upper-bound pruning.
+    /// It is rebuilt from the immutable postings and therefore needs no
+    /// on-disk representation: legacy v1/v2 segments gain it on load.
+    pub block_max: Arc<BlockMaxIndex>,
 }
 
 impl Segment {
@@ -104,14 +110,17 @@ impl Segment {
             .keys()
             .map(|k| (k.field.clone(), k.term.clone()))
             .collect();
-        Ok(Self {
+        let mut segment = Self {
             id,
             format_version: 2,
             analyzer_version: analyzer.version(),
             docs,
             postings,
             terms,
-        })
+            block_max: Arc::new(BlockMaxIndex::empty()),
+        };
+        segment.block_max = BlockMaxIndex::build(&segment);
+        Ok(segment)
     }
 
     pub fn posting(&self, field: &str, term: &str) -> &[Posting] {

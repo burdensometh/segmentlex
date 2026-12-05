@@ -5,6 +5,7 @@ use std::fs::{self, File};
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::Path;
 
+use super::blockmax::BlockMaxIndex;
 use super::{Posting, PostingKey, Segment};
 use crate::model::{Field, FieldStats, StoredDocument, TextRange};
 
@@ -163,14 +164,19 @@ pub fn read_segment(path: &Path) -> io::Result<Segment> {
         terms.insert((field, term));
         postings.insert(key, list);
     }
-    Ok(Segment {
+    let mut segment = Segment {
         id,
         format_version: version,
         analyzer_version,
         docs,
         postings,
         terms,
-    })
+        block_max: std::sync::Arc::new(BlockMaxIndex::empty()),
+    };
+    // Derived from immutable postings, so legacy v1/v2 files need no block
+    // metadata on disk and remain fully supported.
+    segment.block_max = BlockMaxIndex::build(&segment);
+    Ok(segment)
 }
 
 fn invalid(message: &str) -> io::Error {
